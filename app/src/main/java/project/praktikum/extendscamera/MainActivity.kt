@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -41,7 +42,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aiSettingsManager: AiSettingsManager
     private lateinit var db: AppDatabase
 
+    private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
+    private var lensFacing = CameraSelector.LENS_FACING_BACK
+    private var isFlashOn = false
+
     private val ocrHelper = OcrHelper()
     private val qrHelper = QrHelper()
     private val aiExplainer = AiExplainer()
@@ -57,6 +62,11 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) startCamera()
             else Toast.makeText(this, "Izin kamera diperlukan.", Toast.LENGTH_LONG).show()
+        }
+
+    private val galleryLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            uri?.let { handleGalleryImage(it) }
         }
 
     private val saveTxtLauncher =
@@ -119,6 +129,18 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        binding.btnGallery.setOnClickListener {
+            galleryLauncher.launch("image/*")
+        }
+
+        binding.btnFlash.setOnClickListener {
+            toggleFlash()
+        }
+
+        binding.btnSwitchCamera.setOnClickListener {
+            switchCamera()
+        }
+
         binding.tvPendingExpiry.setOnClickListener {
             pendingDetectedExpiryMs = null
             updatePendingExpiryBanner()
@@ -172,6 +194,55 @@ class MainActivity : AppCompatActivity() {
         outState.putLong(KEY_PENDING_EXPIRY_MS, pendingDetectedExpiryMs ?: -1L)
     }
 
+    private fun toggleFlash() {
+        val cam = camera ?: run {
+            Toast.makeText(this, "Kamera belum siap.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!cam.cameraInfo.hasFlashUnit()) {
+            Toast.makeText(this, "Flash tidak tersedia pada kamera ini.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isFlashOn = !isFlashOn
+        cam.cameraControl.enableTorch(isFlashOn)
+        val iconRes = if (isFlashOn) R.drawable.ic_flash_on else R.drawable.ic_flash_off
+        binding.btnFlash.setImageResource(iconRes)
+    }
+
+    private fun switchCamera() {
+        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+            CameraSelector.LENS_FACING_FRONT
+        } else {
+            CameraSelector.LENS_FACING_BACK
+        }
+        isFlashOn = false
+        binding.btnFlash.setImageResource(R.drawable.ic_flash_off)
+        startCamera()
+    }
+
+    private fun handleGalleryImage(uri: Uri) {
+        binding.tvStatus.text = "Memuat gambar dari galeri..."
+        lifecycleScope.launch {
+            val tempFile = withContext(Dispatchers.IO) {
+                try {
+                    val file = File(cacheDir, "gallery_latest.jpg")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        file.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    file
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            if (tempFile != null && tempFile.exists()) {
+                handlePhotoByMode(tempFile, Uri.fromFile(tempFile))
+            } else {
+                binding.tvStatus.text = "Gagal membaca gambar dari galeri."
+                Toast.makeText(this@MainActivity, "Gagal memuat gambar.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun updatePendingExpiryBanner() {
         val ms = pendingDetectedExpiryMs
         if (ms == null) {
@@ -198,6 +269,10 @@ class MainActivity : AppCompatActivity() {
             CameraMode.AI_EXPLAIN ->
                 "Mode aktif: AI (${aiSettingsManager.getSelectedProvider().displayName})"
         }
+
+        val isQr = currentMode == CameraMode.QR
+        binding.viewFinderFrame.visibility = if (isQr) View.VISIBLE else View.GONE
+        binding.cameraGridOverlay.visibility = if (isQr) View.GONE else View.VISIBLE
     }
 
     private fun startCamera() {
@@ -211,11 +286,15 @@ class MainActivity : AppCompatActivity() {
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .build()
 
+            val cameraSelector = CameraSelector.Builder()
+                .requireLensFacing(lensFacing)
+                .build()
+
             try {
                 cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(
+                camera = cameraProvider.bindToLifecycle(
                     this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    cameraSelector,
                     preview,
                     imageCapture
                 )
