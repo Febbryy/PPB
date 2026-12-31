@@ -1,23 +1,38 @@
 package project.praktikum.extendscamera
 
+import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import project.praktikum.extendscamera.data.locale.AppDatabase
@@ -33,19 +48,48 @@ import project.praktikum.extendscamera.data.locale.TopProductItem
 import project.praktikum.extendscamera.data.locale.TransactionEntity
 import project.praktikum.extendscamera.databinding.ActivityPosHomeBinding
 import project.praktikum.extendscamera.databinding.DialogCheckoutBinding
+import project.praktikum.extendscamera.databinding.DialogReceiptBinding
 import project.praktikum.extendscamera.databinding.ItemExpiryBatchBinding
 import project.praktikum.extendscamera.databinding.ItemPosProductBinding
 import project.praktikum.extendscamera.databinding.ItemStockProductBinding
+import project.praktikum.extendscamera.databinding.ItemTransactionBinding
+import project.praktikum.extendscamera.notification.ExpiryNotificationHelper
+import project.praktikum.extendscamera.notification.ExpiryReminderScheduler
+import project.praktikum.extendscamera.notification.ExpiryStockChecker
+import project.praktikum.extendscamera.notification.NotificationSettingsManager
+import project.praktikum.extendscamera.utils.DocumentExporter
 import project.praktikum.extendscamera.utils.FormatUtils
 import project.praktikum.extendscamera.utils.InventoryDialogHelper
+import project.praktikum.extendscamera.utils.ReceiptReportFormatter
+import project.praktikum.extendscamera.utils.StockMovementDialogHelper
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class PosHomeActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityPosHomeBinding
     private lateinit var db: AppDatabase
+    private lateinit var notificationSettings: NotificationSettingsManager
 
     private enum class HomeTab { KASIR, STOK, EXP, LAPORAN }
     private var activeTab = HomeTab.KASIR
+
+    private enum class ReportPeriod { TODAY, DAYS_7, DAYS_30, CUSTOM }
+    private var reportPeriod = ReportPeriod.TODAY
+    private var customStartMs: Long = StockStatusCalculator.startOfDayMs()
+    private var customEndMs: Long = StockStatusCalculator.endOfDayMs()
+    private val reportRangeFlow = MutableStateFlow<Pair<Long, Long>>(0L to 0L)
+    private val todayStartFlow = MutableStateFlow(StockStatusCalculator.startOfDayMs())
+
+    private var latestSummary: DailySalesSummary = DailySalesSummary(0L, 0, 0L)
+    private var latestTopProducts: List<TopProductItem> = emptyList()
+    private var latestTransactions: List<TransactionEntity> = emptyList()
+
+    private var pendingPdfTitle: String = ""
+    private var pendingPdfContent: String = ""
+    private var pendingCsvContent: String = ""
 
     private var kasirCategoryFilter: String = FILTER_ALL
     private var stokFilter: String = FILTER_ALL
@@ -55,6 +99,11 @@ class PosHomeActivity : AppCompatActivity() {
     private var latestProducts: List<ProductWithStock> = emptyList()
     private var latestExpiryBatches: List<ExpiryBatchDetail> = emptyList()
     private val cart = mutableMapOf<Long, Int>()
+
+    private var suppressNotifCheckboxCallback = false
+    private var runTestNotificationAfterPermission = false
+
+    private val notifDayOptions = listOf(3, 7, 14)
 
     private val posBarcodeLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -72,12 +121,60 @@ class PosHomeActivity : AppCompatActivity() {
             handleInventoryScannedBarcode(scanned)
         }
 
+    private val savePdfLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+            uri?.let {
+                try {
+                    DocumentExporter.saveAsPdf(this, it, pendingPdfTitle, pendingPdfContent)
+                    Toast.makeText(this, "PDF berhasil disimpan.", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Gagal simpan PDF: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+    private val saveCsvLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+            uri?.let {
+                try {
+                    DocumentExporter.saveAsCsv(this, it, pendingCsvContent)
+                    Toast.makeText(this, "File CSV berhasil disimpan.", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Gagal simpan CSV: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            refreshNotificationSettingsUi()
+            if (granted) {
+                if (notificationSettings.isEnabled()) {
+                    ExpiryReminderScheduler.scheduleDaily(this, updateExisting = true)
+                }
+                if (runTestNotificationAfterPermission) {
+                    runTestNotificationAfterPermission = false
+                    testNotificationNow()
+                }
+            } else {
+                runTestNotificationAfterPermission = false
+                Toast.makeText(
+                    this,
+                    "Izin notifikasi tidak diberikan. Notifikasi tidak akan muncul.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityPosHomeBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         db = AppDatabase.getInstance(this)
+        notificationSettings = NotificationSettingsManager(this)
+        ExpiryNotificationHelper.createNotificationChannel(this)
+        ExpiryReminderScheduler.syncSchedule(this)
 
         if (savedInstanceState != null) {
             val savedTabName = savedInstanceState.getString(KEY_ACTIVE_TAB)
@@ -89,13 +186,42 @@ class PosHomeActivity : AppCompatActivity() {
                     if (vals[i] > 0) cart[keys[i]] = vals[i]
                 }
             }
+            val savedPeriod = savedInstanceState.getString(KEY_REPORT_PERIOD)
+            reportPeriod = ReportPeriod.entries.firstOrNull { it.name == savedPeriod } ?: ReportPeriod.TODAY
+            customStartMs = savedInstanceState.getLong(KEY_CUSTOM_START, StockStatusCalculator.startOfDayMs())
+            customEndMs = savedInstanceState.getLong(KEY_CUSTOM_END, StockStatusCalculator.endOfDayMs())
+            pendingPdfTitle = savedInstanceState.getString(KEY_PENDING_PDF_TITLE, "").orEmpty()
+            pendingPdfContent = savedInstanceState.getString(KEY_PENDING_PDF_CONTENT, "").orEmpty()
+            pendingCsvContent = savedInstanceState.getString(KEY_PENDING_CSV_CONTENT, "").orEmpty()
         }
 
+        reportRangeFlow.value = computeReportRange()
+
         setupListeners()
+        setupNotificationSettingsUi()
         switchTab(activeTab)
         updateKasirFilterChips()
         updateStokFilterChips()
+        updateReportPeriodChips()
         observeDatabase()
+
+        if (savedInstanceState == null) {
+            handleOpenTabIntent(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenTabIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        todayStartFlow.value = StockStatusCalculator.startOfDayMs()
+        if (::notificationSettings.isInitialized) {
+            refreshNotificationSettingsUi()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -104,6 +230,21 @@ class PosHomeActivity : AppCompatActivity() {
         val entries = cart.entries.toList()
         outState.putLongArray(KEY_CART_KEYS, entries.map { it.key }.toLongArray())
         outState.putIntArray(KEY_CART_VALS, entries.map { it.value }.toIntArray())
+        outState.putString(KEY_REPORT_PERIOD, reportPeriod.name)
+        outState.putLong(KEY_CUSTOM_START, customStartMs)
+        outState.putLong(KEY_CUSTOM_END, customEndMs)
+        outState.putString(KEY_PENDING_PDF_TITLE, pendingPdfTitle)
+        outState.putString(KEY_PENDING_PDF_CONTENT, pendingPdfContent)
+        outState.putString(KEY_PENDING_CSV_CONTENT, pendingCsvContent)
+    }
+
+    private fun handleOpenTabIntent(intent: Intent?) {
+        val target = intent?.getStringExtra(ExpiryNotificationHelper.EXTRA_OPEN_TAB) ?: return
+        intent.removeExtra(ExpiryNotificationHelper.EXTRA_OPEN_TAB)
+        when (target) {
+            ExpiryNotificationHelper.TAB_TARGET_EXP -> switchTab(HomeTab.EXP)
+            ExpiryNotificationHelper.TAB_TARGET_STOK -> switchTab(HomeTab.STOK)
+        }
     }
 
     private fun setupListeners() {
@@ -142,6 +283,15 @@ class PosHomeActivity : AppCompatActivity() {
                 context = this,
                 scope = lifecycleScope,
                 db = db
+            )
+        }
+        binding.btnStockHistory.setOnClickListener {
+            StockMovementDialogHelper.showMovementHistoryDialog(
+                context = this,
+                scope = lifecycleScope,
+                db = db,
+                productId = null,
+                productTitle = "Semua Produk"
             )
         }
 
@@ -185,6 +335,15 @@ class PosHomeActivity : AppCompatActivity() {
         binding.chipStokSnack.setOnClickListener { setStokFilter(ProductCategory.SNACK) }
         binding.chipStokMinuman.setOnClickListener { setStokFilter(ProductCategory.MINUMAN) }
 
+        // Filter periode laporan & ekspor
+        binding.chipPeriodToday.setOnClickListener { setReportPeriod(ReportPeriod.TODAY) }
+        binding.chipPeriod7Days.setOnClickListener { setReportPeriod(ReportPeriod.DAYS_7) }
+        binding.chipPeriod30Days.setOnClickListener { setReportPeriod(ReportPeriod.DAYS_30) }
+        binding.chipPeriodCustom.setOnClickListener { showCustomDateRangePicker() }
+
+        binding.btnExportReportPdf.setOnClickListener { exportReportPdf() }
+        binding.btnExportReportCsv.setOnClickListener { exportReportCsv() }
+
         // Keranjang & Checkout
         binding.btnResetCart.setOnClickListener {
             cart.clear()
@@ -221,15 +380,132 @@ class PosHomeActivity : AppCompatActivity() {
         renderStokList()
     }
 
-    private fun observeDatabase() {
-        val startOfToday = StockStatusCalculator.startOfDayMs()
-        val endOfToday = StockStatusCalculator.endOfDayMs()
-        binding.tvReportDate.text = "Ringkasan Hari Ini (${FormatUtils.formatDateShort(startOfToday)})"
+    private fun setReportPeriod(period: ReportPeriod) {
+        reportPeriod = period
+        updateReportPeriodChips()
+        reportRangeFlow.value = computeReportRange()
+    }
 
+    private fun computeReportRange(): Pair<Long, Long> {
+        val todayStart = StockStatusCalculator.startOfDayMs()
+        val todayEnd = StockStatusCalculator.endOfDayMs()
+        return when (reportPeriod) {
+            ReportPeriod.TODAY -> Pair(todayStart, todayEnd)
+            ReportPeriod.DAYS_7 -> Pair(StockStatusCalculator.addDaysFromTodayStart(-6), todayEnd)
+            ReportPeriod.DAYS_30 -> Pair(StockStatusCalculator.addDaysFromTodayStart(-29), todayEnd)
+            ReportPeriod.CUSTOM -> Pair(
+                StockStatusCalculator.startOfDayMs(customStartMs),
+                StockStatusCalculator.endOfDayMs(customEndMs)
+            )
+        }
+    }
+
+    private fun updateReportPeriodChips() {
+        styleChip(binding.chipPeriodToday, reportPeriod == ReportPeriod.TODAY)
+        styleChip(binding.chipPeriod7Days, reportPeriod == ReportPeriod.DAYS_7)
+        styleChip(binding.chipPeriod30Days, reportPeriod == ReportPeriod.DAYS_30)
+        styleChip(binding.chipPeriodCustom, reportPeriod == ReportPeriod.CUSTOM)
+        updateReportLabels()
+    }
+
+    private fun reportPeriodShortLabel(): String = when (reportPeriod) {
+        ReportPeriod.TODAY -> "Hari Ini"
+        ReportPeriod.DAYS_7 -> "7 Hari"
+        ReportPeriod.DAYS_30 -> "30 Hari"
+        ReportPeriod.CUSTOM -> "Periode Pilihan"
+    }
+
+    private fun updateReportLabels() {
+        val (start, end) = computeReportRange()
+        binding.tvReportDate.text = when (reportPeriod) {
+            ReportPeriod.TODAY -> "Ringkasan Hari Ini (${FormatUtils.formatDateShort(start)})"
+            ReportPeriod.DAYS_7 -> "Ringkasan 7 Hari Terakhir (${FormatUtils.formatDateShort(start)} – ${FormatUtils.formatDateShort(end)})"
+            ReportPeriod.DAYS_30 -> "Ringkasan 30 Hari Terakhir (${FormatUtils.formatDateShort(start)} – ${FormatUtils.formatDateShort(end)})"
+            ReportPeriod.CUSTOM -> "Periode Kustom: ${FormatUtils.formatDateShort(start)} s/d ${FormatUtils.formatDateShort(end)}"
+        }
+        val shortLabel = reportPeriodShortLabel()
+        binding.tvTopProductsTitle.text = "Produk Terlaris — $shortLabel"
+        binding.tvRecentTxTitle.text = "Riwayat Transaksi — $shortLabel (${latestTransactions.size})"
+    }
+
+    private fun showCustomDateRangePicker() {
+        val (currentStart, currentEnd) = computeReportRange()
+        openDatePicker(currentStart) { pickedStartRaw ->
+            val pickedStart = StockStatusCalculator.startOfDayMs(pickedStartRaw)
+            openDatePicker(currentEnd.coerceAtLeast(pickedStart)) { pickedEndRaw ->
+                val pickedEnd = StockStatusCalculator.endOfDayMs(pickedEndRaw)
+                if (pickedEndRaw < pickedStart) {
+                    Toast.makeText(
+                        this,
+                        "Tanggal akhir tidak boleh sebelum tanggal mulai.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@openDatePicker
+                }
+                customStartMs = pickedStart
+                customEndMs = pickedEnd
+                setReportPeriod(ReportPeriod.CUSTOM)
+            }
+        }
+    }
+
+    private fun openDatePicker(initialMs: Long, onPicked: (Long) -> Unit) {
+        val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
+        DatePickerDialog(
+            this,
+            { _, year, month, dayOfMonth ->
+                val picked = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, year)
+                    set(Calendar.MONTH, month)
+                    set(Calendar.DAY_OF_MONTH, dayOfMonth)
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                onPicked(picked.timeInMillis)
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    private fun exportReportPdf() {
+        val (start, end) = computeReportRange()
+        pendingPdfTitle = "Laporan Penjualan — Warung Kantin"
+        pendingPdfContent = ReceiptReportFormatter.buildReportText(
+            startMs = start,
+            endMs = end,
+            summary = latestSummary,
+            topProducts = latestTopProducts,
+            transactions = latestTransactions
+        )
+        val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        savePdfLauncher.launch("Laporan_Penjualan_$stamp.pdf")
+    }
+
+    private fun exportReportCsv() {
+        val (start, end) = computeReportRange()
+        pendingCsvContent = ReceiptReportFormatter.buildReportCsv(
+            startMs = start,
+            endMs = end,
+            summary = latestSummary,
+            topProducts = latestTopProducts,
+            transactions = latestTransactions
+        )
+        val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        saveCsvLauncher.launch("Laporan_Penjualan_$stamp.csv")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun observeDatabase() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    db.inventoryDao().observeProductsWithStock(startOfToday).collect { products ->
+                    todayStartFlow.flatMapLatest { startOfToday ->
+                        db.inventoryDao().observeProductsWithStock(startOfToday)
+                    }.collect { products ->
                         latestProducts = products
                         sanitizeCart()
                         updateCartBar()
@@ -245,17 +521,26 @@ class PosHomeActivity : AppCompatActivity() {
                     }
                 }
                 launch {
-                    db.posDao().observeDailySummary(startOfToday, endOfToday).collect { summary ->
+                    reportRangeFlow.flatMapLatest { (startMs, endMs) ->
+                        db.posDao().observeDailySummary(startMs, endMs)
+                    }.collect { summary ->
+                        latestSummary = summary
                         renderDailySummary(summary)
                     }
                 }
                 launch {
-                    db.posDao().observeTopProducts(startOfToday, endOfToday, limit = 5).collect { top ->
+                    reportRangeFlow.flatMapLatest { (startMs, endMs) ->
+                        db.posDao().observeTopProducts(startMs, endMs, limit = 5)
+                    }.collect { top ->
+                        latestTopProducts = top
                         renderTopProducts(top)
                     }
                 }
                 launch {
-                    db.posDao().observeTransactions(startOfToday, endOfToday).collect { txs ->
+                    reportRangeFlow.flatMapLatest { (startMs, endMs) ->
+                        db.posDao().observeTransactions(startMs, endMs)
+                    }.collect { txs ->
+                        latestTransactions = txs
                         renderRecentTransactions(txs)
                     }
                 }
@@ -473,10 +758,18 @@ class PosHomeActivity : AppCompatActivity() {
 
         checkoutBinding.etCashReceived.addTextChangedListener(simpleWatcher { refreshChangeText() })
         checkoutBinding.btnCashExact.setOnClickListener { checkoutBinding.etCashReceived.setText(totalAmount.toString()) }
-        checkoutBinding.btnCash5k.setOnClickListener { checkoutBinding.etCashReceived.setText("5000") }
-        checkoutBinding.btnCash10k.setOnClickListener { checkoutBinding.etCashReceived.setText("10000") }
-        checkoutBinding.btnCash20k.setOnClickListener { checkoutBinding.etCashReceived.setText("20000") }
-        checkoutBinding.btnCash50k.setOnClickListener { checkoutBinding.etCashReceived.setText("50000") }
+        val cash5k = quickCashAmount(totalAmount, 5_000L)
+        val cash10k = quickCashAmount(totalAmount, 10_000L)
+        val cash20k = quickCashAmount(totalAmount, 20_000L)
+        val cash50k = quickCashAmount(totalAmount, 50_000L)
+        checkoutBinding.btnCash5k.text = "${cash5k / 1000}rb"
+        checkoutBinding.btnCash10k.text = "${cash10k / 1000}rb"
+        checkoutBinding.btnCash20k.text = "${cash20k / 1000}rb"
+        checkoutBinding.btnCash50k.text = "${cash50k / 1000}rb"
+        checkoutBinding.btnCash5k.setOnClickListener { checkoutBinding.etCashReceived.setText(cash5k.toString()) }
+        checkoutBinding.btnCash10k.setOnClickListener { checkoutBinding.etCashReceived.setText(cash10k.toString()) }
+        checkoutBinding.btnCash20k.setOnClickListener { checkoutBinding.etCashReceived.setText(cash20k.toString()) }
+        checkoutBinding.btnCash50k.setOnClickListener { checkoutBinding.etCashReceived.setText(cash50k.toString()) }
         refreshChangeText()
 
         val dialog = AlertDialog.Builder(this)
@@ -512,7 +805,10 @@ class PosHomeActivity : AppCompatActivity() {
                                         "Kembalian: ${FormatUtils.formatRupiah(result.changeAmount)}\n\n" +
                                         "Stok dipotong otomatis dengan urutan FEFO."
                             )
-                            .setPositiveButton("OK", null)
+                            .setPositiveButton("Lihat / Bagikan Struk") { _, _ ->
+                                openTransactionReceiptById(result.transactionId)
+                            }
+                            .setNegativeButton("Selesai", null)
                             .show()
                     } catch (e: Exception) {
                         payButton.isEnabled = true
@@ -526,6 +822,28 @@ class PosHomeActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+    }
+
+    /**
+     * Menghitung uang pecahan cepat: kelipatan pecahan terdekat yang tidak kurang dari total.
+     * Contoh total Rp23.000: tombol 5rb -> 25.000, 20rb -> 40.000, 50rb -> 50.000.
+     */
+    private fun quickCashAmount(totalAmount: Long, denomination: Long): Long {
+        if (totalAmount <= 0L) return denomination
+        return ((totalAmount + denomination - 1) / denomination) * denomination
+    }
+
+    private fun openTransactionReceiptById(transactionId: Long) {
+        lifecycleScope.launch {
+            val tx = withContext(Dispatchers.IO) {
+                db.posDao().getTransactionById(transactionId)
+            }
+            if (tx == null) {
+                Toast.makeText(this@PosHomeActivity, "Data transaksi tidak ditemukan.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            showTransactionReceiptDialog(tx)
+        }
     }
 
     private fun renderStokList() {
@@ -581,6 +899,22 @@ class PosHomeActivity : AppCompatActivity() {
                     }
                     if (entity != null) {
                         InventoryDialogHelper.showAddStockDialog(
+                            context = this@PosHomeActivity,
+                            scope = lifecycleScope,
+                            db = db,
+                            product = entity
+                        )
+                    }
+                }
+            }
+
+            itemBinding.btnStockOpname.setOnClickListener {
+                lifecycleScope.launch {
+                    val entity = withContext(Dispatchers.IO) {
+                        db.inventoryDao().findProductById(product.id)
+                    }
+                    if (entity != null) {
+                        StockMovementDialogHelper.showOpnameDialog(
                             context = this@PosHomeActivity,
                             scope = lifecycleScope,
                             db = db,
@@ -702,13 +1036,14 @@ class PosHomeActivity : AppCompatActivity() {
         binding.tvReportTxCount.text = "Jumlah transaksi: ${summary.totalTransactions}"
         binding.tvReportProfit.text =
             "Estimasi laba: ${FormatUtils.formatRupiah(summary.estimatedProfit)} (dari produk bermodal tercatat)"
+        updateReportLabels()
     }
 
     private fun renderTopProducts(items: List<TopProductItem>) {
         val container = binding.containerTopProducts
         container.removeAllViews()
         if (items.isEmpty()) {
-            container.addView(createEmptyText("Belum ada penjualan hari ini."))
+            container.addView(createEmptyText("Belum ada penjualan pada periode ini."))
             return
         }
         items.forEachIndexed { index, item ->
@@ -725,19 +1060,248 @@ class PosHomeActivity : AppCompatActivity() {
     private fun renderRecentTransactions(txs: List<TransactionEntity>) {
         val container = binding.containerRecentTx
         container.removeAllViews()
+        binding.tvRecentTxTitle.text =
+            "Riwayat Transaksi — ${reportPeriodShortLabel()} (${txs.size}) (ketuk untuk struk)"
+
         if (txs.isEmpty()) {
-            container.addView(createEmptyText("Belum ada transaksi tercatat hari ini."))
+            container.addView(createEmptyText("Belum ada transaksi tercatat pada periode ini."))
             return
         }
-        txs.take(20).forEach { tx ->
-            val tv = TextView(this).apply {
-                text = "${tx.invoiceCode} • ${FormatUtils.formatDateTimeShort(tx.createdAt)}\n" +
-                        "Total ${FormatUtils.formatRupiah(tx.totalAmount)} | Bayar ${FormatUtils.formatRupiah(tx.cashReceived)} | Kembali ${FormatUtils.formatRupiah(tx.changeAmount)}"
-                textSize = 12f
-                setTextColor(Color.parseColor("#27272A"))
-                setPadding(0, 8, 0, 8)
+
+        val inflater = LayoutInflater.from(this)
+        val maxShown = 30
+        txs.take(maxShown).forEach { tx ->
+            val row = ItemTransactionBinding.inflate(inflater, container, false)
+            row.tvTxInvoice.text = tx.invoiceCode
+            row.tvTxTime.text = FormatUtils.formatDateTimeShort(tx.createdAt)
+            row.tvTxAmounts.text =
+                "Total ${FormatUtils.formatRupiah(tx.totalAmount)} | Bayar ${FormatUtils.formatRupiah(tx.cashReceived)} | Kembali ${FormatUtils.formatRupiah(tx.changeAmount)}"
+            row.root.setOnClickListener { showTransactionReceiptDialog(tx) }
+            container.addView(row.root)
+        }
+
+        if (txs.size > maxShown) {
+            container.addView(
+                createEmptyText("Menampilkan $maxShown dari ${txs.size} transaksi. Gunakan Ekspor PDF/CSV untuk daftar lengkap.")
+            )
+        }
+    }
+
+    private fun showTransactionReceiptDialog(tx: TransactionEntity) {
+        lifecycleScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                db.posDao().getTransactionItems(tx.id)
             }
-            container.addView(tv)
+            val receiptText = ReceiptReportFormatter.buildReceiptText(tx, items)
+
+            val receiptBinding = DialogReceiptBinding.inflate(LayoutInflater.from(this@PosHomeActivity))
+            receiptBinding.tvReceiptContent.text = receiptText
+
+            val dialog = AlertDialog.Builder(this@PosHomeActivity)
+                .setTitle("Struk ${tx.invoiceCode}")
+                .setView(receiptBinding.root)
+                .setNegativeButton("Tutup", null)
+                .create()
+
+            receiptBinding.btnReceiptShare.setOnClickListener {
+                showShareReceiptOptions(tx.invoiceCode, receiptText)
+            }
+            receiptBinding.btnReceiptSavePdf.setOnClickListener {
+                pendingPdfTitle = ""
+                pendingPdfContent = receiptText
+                val safeCode = tx.invoiceCode.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                savePdfLauncher.launch("Struk_$safeCode.pdf")
+            }
+
+            dialog.show()
+        }
+    }
+
+    private fun showShareReceiptOptions(invoiceCode: String, receiptText: String) {
+        val options = arrayOf("Bagikan sebagai Teks (WhatsApp, dll)", "Bagikan sebagai File PDF")
+        AlertDialog.Builder(this)
+            .setTitle("Bagikan Struk")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> shareReceiptAsText(invoiceCode, receiptText)
+                    1 -> shareReceiptAsPdf(invoiceCode, receiptText)
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun shareReceiptAsText(invoiceCode: String, receiptText: String) {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Struk $invoiceCode")
+            putExtra(Intent.EXTRA_TEXT, receiptText)
+        }
+        try {
+            startActivity(Intent.createChooser(sendIntent, "Bagikan Struk"))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "Tidak ada aplikasi untuk membagikan struk.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun shareReceiptAsPdf(invoiceCode: String, receiptText: String) {
+        lifecycleScope.launch {
+            try {
+                val uri: Uri = withContext(Dispatchers.IO) {
+                    DocumentExporter.createSharedPdfUri(
+                        context = this@PosHomeActivity,
+                        title = "",
+                        content = receiptText,
+                        fileNamePrefix = "Struk_$invoiceCode"
+                    )
+                }
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/pdf"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri("Struk PDF", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(shareIntent, "Bagikan Struk PDF"))
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@PosHomeActivity,
+                    "Gagal menyiapkan PDF: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun setupNotificationSettingsUi() {
+        val dayLabels = notifDayOptions.map { "$it hari ke depan" }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, dayLabels).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        binding.spinnerNotifDays.adapter = adapter
+        val selectedIndex = notifDayOptions.indexOf(notificationSettings.getWarningDays()).coerceAtLeast(0)
+        binding.spinnerNotifDays.setSelection(selectedIndex)
+        binding.spinnerNotifDays.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                notificationSettings.setWarningDays(notifDayOptions[position])
+                refreshNotificationSettingsUi()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+
+        binding.cbNotifEnabled.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressNotifCheckboxCallback) return@setOnCheckedChangeListener
+            notificationSettings.setEnabled(isChecked)
+            if (isChecked) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                ExpiryReminderScheduler.scheduleDaily(this, updateExisting = true)
+            } else {
+                ExpiryReminderScheduler.cancel(this)
+            }
+            refreshNotificationSettingsUi()
+        }
+
+        binding.btnNotifTime.setOnClickListener {
+            TimePickerDialog(
+                this,
+                { _, hour, minute ->
+                    notificationSettings.setTime(hour, minute)
+                    if (notificationSettings.isEnabled()) {
+                        ExpiryReminderScheduler.scheduleDaily(this, updateExisting = true)
+                    }
+                    refreshNotificationSettingsUi()
+                },
+                notificationSettings.getHour(),
+                notificationSettings.getMinute(),
+                true
+            ).show()
+        }
+
+        binding.btnTestNotif.setOnClickListener {
+            if (!ExpiryNotificationHelper.canPostNotifications(this)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    runTestNotificationAfterPermission = true
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    return@setOnClickListener
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Notifikasi Dinonaktifkan")
+                    .setMessage("Izin notifikasi aplikasi sedang dimatikan di pengaturan sistem. Buka pengaturan notifikasi untuk mengaktifkannya?")
+                    .setPositiveButton("Buka Pengaturan") { _, _ -> openSystemNotificationSettings() }
+                    .setNegativeButton("Batal", null)
+                    .show()
+                return@setOnClickListener
+            }
+            testNotificationNow()
+        }
+
+        refreshNotificationSettingsUi()
+    }
+
+    private fun refreshNotificationSettingsUi() {
+        if (!::binding.isInitialized || !::notificationSettings.isInitialized) return
+        suppressNotifCheckboxCallback = true
+        binding.cbNotifEnabled.isChecked = notificationSettings.isEnabled()
+        suppressNotifCheckboxCallback = false
+
+        binding.btnNotifTime.text = "Jam: ${notificationSettings.formatTimeLabel()}"
+        val allowed = ExpiryNotificationHelper.canPostNotifications(this)
+        binding.tvNotifStatus.text = when {
+            !notificationSettings.isEnabled() -> "Pengingat otomatis nonaktif. Tombol Tes Notifikasi tetap dapat digunakan."
+            !allowed -> "Izin notifikasi belum diizinkan — aktifkan agar notifikasi muncul."
+            else -> "Aktif • Akan diingatkan tiap hari pukul ${notificationSettings.formatTimeLabel()} (ambang hampir EXP: ${notificationSettings.getWarningDays()} hari)."
+        }
+        binding.tvNotifStatus.setTextColor(
+            Color.parseColor(if (allowed || !notificationSettings.isEnabled()) "#15803D" else "#B45309")
+        )
+    }
+
+    private fun openSystemNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.parse("package:$packageName"))
+            }
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Tidak dapat membuka pengaturan sistem.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun testNotificationNow() {
+        lifecycleScope.launch {
+            val summary = withContext(Dispatchers.IO) {
+                ExpiryStockChecker.check(db, notificationSettings.getWarningDays())
+            }
+            val shown = ExpiryNotificationHelper.showAlertNotification(
+                context = this@PosHomeActivity,
+                summary = summary,
+                forceShowEvenIfSafe = true
+            )
+            if (shown) {
+                Toast.makeText(
+                    this@PosHomeActivity,
+                    "Notifikasi tes ditampilkan (ketuk notifikasinya untuk membuka tab terkait).",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(
+                    this@PosHomeActivity,
+                    "Gagal menampilkan notifikasi — periksa izin notifikasi.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -850,5 +1414,11 @@ class PosHomeActivity : AppCompatActivity() {
         private const val KEY_ACTIVE_TAB = "key_active_tab"
         private const val KEY_CART_KEYS = "key_cart_keys"
         private const val KEY_CART_VALS = "key_cart_vals"
+        private const val KEY_REPORT_PERIOD = "key_report_period"
+        private const val KEY_CUSTOM_START = "key_custom_start"
+        private const val KEY_CUSTOM_END = "key_custom_end"
+        private const val KEY_PENDING_PDF_TITLE = "key_pending_pdf_title"
+        private const val KEY_PENDING_PDF_CONTENT = "key_pending_pdf_content"
+        private const val KEY_PENDING_CSV_CONTENT = "key_pending_csv_content"
     }
 }

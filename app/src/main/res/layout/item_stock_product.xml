@@ -67,17 +67,33 @@
 
         <Button
             android:id="@+id/btnStockDelete"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
             android:text="Hapus"
-            android:textAllCaps="false" />
+            android:textAllCaps="false"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btnStockOpname"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:text="Opname"
+            android:textAllCaps="false"
+            android:textSize="12sp" />
 
         <Button
             android:id="@+id/btnStockAdd"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:text="+ Tambah Stok"
-            android:textAllCaps="false" />
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:text="+ Stok"
+            android:textAllCaps="false"
+            android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

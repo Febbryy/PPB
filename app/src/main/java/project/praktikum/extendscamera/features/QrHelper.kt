@@ -53,7 +53,7 @@ class QrHelper {
         val targetUri = when{
             barcode.valueType == Barcode.TYPE_URL -> {
                 val url = barcode.url?.url?.takeIf{it.isNotBlank()}?:rawValue
-                toHttpUri(rawValue)
+                toHttpUri(url)
             }
             else -> {
                 Uri.parse("https://www.google.com/search?q=${Uri.encode(rawValue)}")

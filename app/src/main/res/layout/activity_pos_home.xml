@@ -272,6 +272,15 @@
                         android:textAllCaps="false" />
                 </LinearLayout>
 
+                <Button
+                    android:id="@+id/btnStockHistory"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Riwayat Pergerakan Stok (Masuk / Terjual / Opname / Dibuang)"
+                    android:textAllCaps="false"
+                    android:textSize="12sp" />
+
                 <HorizontalScrollView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -433,6 +442,66 @@
                         android:textSize="15sp"
                         android:textStyle="bold" />
 
+                    <HorizontalScrollView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:scrollbars="none">
+
+                        <LinearLayout
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/chipPeriodToday"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="6dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:paddingHorizontal="12dp"
+                                android:paddingVertical="6dp"
+                                android:text="Hari Ini"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/chipPeriod7Days"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="6dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:paddingHorizontal="12dp"
+                                android:paddingVertical="6dp"
+                                android:text="7 Hari"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/chipPeriod30Days"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="6dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:paddingHorizontal="12dp"
+                                android:paddingVertical="6dp"
+                                android:text="30 Hari"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/chipPeriodCustom"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:paddingHorizontal="12dp"
+                                android:paddingVertical="6dp"
+                                android:text="Pilih Tanggal"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </HorizontalScrollView>
+
                     <TextView
                         android:id="@+id/tvReportRevenue"
                         android:layout_width="match_parent"
@@ -460,6 +529,33 @@
                         android:text="Estimasi laba: Rp0 (dari produk bermodal tercatat)"
                         android:textColor="#3F3F46"
                         android:textSize="13sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnExportReportPdf"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:text="Ekspor PDF"
+                            android:textAllCaps="false"
+                            android:textSize="13sp" />
+
+                        <Button
+                            android:id="@+id/btnExportReportCsv"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:text="Ekspor CSV"
+                            android:textAllCaps="false"
+                            android:textSize="13sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <LinearLayout
@@ -471,9 +567,10 @@
                     android:padding="14dp">
 
                     <TextView
+                        android:id="@+id/tvTopProductsTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Produk Terlaris Hari Ini"
+                        android:text="Produk Terlaris"
                         android:textColor="#18181B"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -495,9 +592,10 @@
                     android:padding="14dp">
 
                     <TextView
+                        android:id="@+id/tvRecentTxTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Riwayat Transaksi Hari Ini"
+                        android:text="Riwayat Transaksi"
                         android:textColor="#18181B"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -508,6 +606,81 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
                         android:orientation="vertical" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="#FFFFFF"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Notifikasi Pengingat EXP &amp; Stok Harian"
+                        android:textColor="#18181B"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvNotifStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Status notifikasi: memuat..."
+                        android:textColor="#52525B"
+                        android:textSize="12sp" />
+
+                    <CheckBox
+                        android:id="@+id/cbNotifEnabled"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="Aktifkan pengingat otomatis harian"
+                        android:textSize="13sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnNotifTime"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:text="Jam: 08:00"
+                            android:textAllCaps="false"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnTestNotif"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:text="Tes Notifikasi"
+                            android:textAllCaps="false"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="Batas peringatan hampir EXP:"
+                        android:textColor="#3F3F46"
+                        android:textSize="12sp" />
+
+                    <Spinner
+                        android:id="@+id/spinnerNotifDays"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="44dp" />
                 </LinearLayout>
 
                 <LinearLayout

@@ -138,11 +138,22 @@ class MainActivity : AppCompatActivity() {
         when (scanPurpose) {
             PURPOSE_POS_BARCODE, PURPOSE_INVENTORY_BARCODE -> {
                 binding.btnAddManual.visibility = View.GONE
+                binding.btnSettings.visibility = View.GONE
                 binding.rgMode.check(R.id.rbQr)
+                binding.btnCapture.text = "Ambil Foto & Scan Barcode"
             }
             PURPOSE_OCR_EXPIRY -> {
                 binding.btnAddManual.visibility = View.GONE
+                binding.btnSettings.visibility = View.GONE
                 binding.rgMode.check(R.id.rbOcr)
+                binding.btnCapture.text = "Ambil Foto & Baca EXP"
+            }
+        }
+        if (!scanPurpose.isNullOrBlank()) {
+            // Kunci pilihan mode saat kamera dibuka untuk keperluan spesifik (POS / Stok / EXP),
+            // supaya pengguna tidak berpindah ke mode lain dan hasil scan tidak hilang.
+            for (i in 0 until binding.rgMode.childCount) {
+                binding.rgMode.getChildAt(i).isEnabled = false
             }
         }
 

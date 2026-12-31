@@ -7,7 +7,10 @@ import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.core.content.FileProvider
+import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 
 object DocumentExporter {
 
@@ -17,7 +20,55 @@ object DocumentExporter {
         } ?: throw IOException("Gagal membuka file tujuan.")
     }
 
+    /**
+     * Menyimpan CSV dengan UTF-8 BOM dan pemisah titik-koma (;) agar terbaca rapi
+     * oleh Microsoft Excel dengan pengaturan regional Indonesia.
+     */
+    fun saveAsCsv(context: Context, uri: Uri, content: String) {
+        context.contentResolver.openOutputStream(uri)?.use { stream ->
+            stream.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+            stream.write(content.toByteArray(Charsets.UTF_8))
+        } ?: throw IOException("Gagal membuka file CSV tujuan.")
+    }
+
     fun saveAsPdf(context: Context, uri: Uri, title: String, content: String) {
+        val document = buildTextPdf(title, content)
+        try {
+            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                document.writeTo(stream)
+            } ?: throw IOException("Gagal menyimpan PDF.")
+        } finally {
+            document.close()
+        }
+    }
+
+    /**
+     * Membuat file PDF di cache internal lalu mengembalikan content:// Uri via FileProvider
+     * sehingga bisa langsung dibagikan ke aplikasi lain (WhatsApp, email, dll).
+     */
+    fun createSharedPdfUri(
+        context: Context,
+        title: String,
+        content: String,
+        fileNamePrefix: String
+    ): Uri {
+        val sharedDir = File(context.cacheDir, "shared").apply { mkdirs() }
+        val safePrefix = fileNamePrefix.replace(Regex("[^A-Za-z0-9_-]"), "_").take(60)
+        val file = File(sharedDir, "${safePrefix}_${System.currentTimeMillis()}.pdf")
+        val document = buildTextPdf(title, content)
+        try {
+            file.outputStream().use { stream: OutputStream -> document.writeTo(stream) }
+        } finally {
+            document.close()
+        }
+        return FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+    }
+
+    private fun buildTextPdf(title: String, content: String): PdfDocument {
         val pageWidth = 595   // Lebar kertas A4 (points, 72 dpi)
         val pageHeight = 842  // Tinggi kertas A4 (points, 72 dpi)
         val margin = 40f
@@ -71,11 +122,10 @@ object DocumentExporter {
             }
 
             document.finishPage(page)
-            context.contentResolver.openOutputStream(uri)?.use { stream ->
-                document.writeTo(stream)
-            } ?: throw IOException("Gagal menyimpan PDF.")
-        } finally {
+            return document
+        } catch (e: Exception) {
             document.close()
+            throw e
         }
     }
 }

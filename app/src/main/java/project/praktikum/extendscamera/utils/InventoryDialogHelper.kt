@@ -1,16 +1,23 @@
 package project.praktikum.extendscamera.utils
 
+import android.app.Activity
 import android.app.DatePickerDialog
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.database.sqlite.SQLiteConstraintException
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import project.praktikum.extendscamera.MainActivity
 import project.praktikum.extendscamera.R
 import project.praktikum.extendscamera.data.locale.AppDatabase
 import project.praktikum.extendscamera.data.locale.ProductCategory
@@ -50,6 +57,12 @@ object InventoryDialogHelper {
         binding.cbHasExpiry.setOnCheckedChangeListener { _, _ -> updateExpiryUi() }
         binding.btnPickExpiry.setOnClickListener {
             openDatePicker(context, selectedExpiryMs) { pickedMs ->
+                selectedExpiryMs = pickedMs
+                updateExpiryUi()
+            }
+        }
+        binding.btnScanExpiry.setOnClickListener {
+            launchExpiryOcrScanner(context) { pickedMs ->
                 selectedExpiryMs = pickedMs
                 updateExpiryUi()
             }
@@ -183,6 +196,12 @@ object InventoryDialogHelper {
                 updateExpiryUi()
             }
         }
+        binding.btnScanExistingExpiry.setOnClickListener {
+            launchExpiryOcrScanner(context) { pickedMs ->
+                selectedExpiryMs = pickedMs
+                updateExpiryUi()
+            }
+        }
 
         val dialog = AlertDialog.Builder(context)
             .setTitle("Tambah Stok Masuk")
@@ -240,6 +259,52 @@ object InventoryDialogHelper {
         }
 
         dialog.show()
+    }
+
+    /**
+     * Membuka MainActivity dalam mode PURPOSE_OCR_EXPIRY dan menerima tanggal EXP
+     * hasil OCR kamera kembali ke dialog. Memakai ActivityResultRegistry dengan key unik
+     * agar aman didaftarkan saat dialog sudah terbuka, lalu dilepas setelah selesai.
+     */
+    private fun launchExpiryOcrScanner(context: Context, onPicked: (Long) -> Unit) {
+        val activity = context.findActivity() ?: run {
+            Toast.makeText(context, "Kamera tidak tersedia dari konteks ini.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val registry = activity.activityResultRegistry
+        val key = "ocr_expiry_${System.nanoTime()}"
+        var launcherRef: ActivityResultLauncher<Intent>? = null
+
+        val launcher = registry.register(
+            key,
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            launcherRef?.unregister()
+            launcherRef = null
+            if (result.resultCode == Activity.RESULT_OK) {
+                val ms = result.data?.getLongExtra(MainActivity.EXTRA_EXPIRY_DATE_MS, -1L) ?: -1L
+                if (ms > 0L) {
+                    onPicked(ms)
+                } else {
+                    Toast.makeText(context, "Tanggal EXP tidak terbaca.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        launcherRef = launcher
+
+        val intent = Intent(activity, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_SCAN_PURPOSE, MainActivity.PURPOSE_OCR_EXPIRY)
+        launcher.launch(intent)
+    }
+
+    private fun Context.findActivity(): ComponentActivity? {
+        var ctx: Context = this
+        while (ctx is ContextWrapper) {
+            if (ctx is ComponentActivity) return ctx
+            ctx = ctx.baseContext
+        }
+        return ctx as? ComponentActivity
     }
 
     private fun openDatePicker(

@@ -43,6 +43,12 @@ abstract class PosDao {
     @Insert
     abstract suspend fun insertTransactionItems(items: List<TransactionItemEntity>)
 
+    @Query("SELECT * FROM transaction_items WHERE transaction_id = :transactionId ORDER BY id ASC")
+    abstract suspend fun getTransactionItems(transactionId: Long): List<TransactionItemEntity>
+
+    @Query("SELECT * FROM transactions WHERE id = :transactionId LIMIT 1")
+    abstract suspend fun getTransactionById(transactionId: Long): TransactionEntity?
+
     @Insert
     abstract suspend fun insertMovements(movements: List<StockMovementEntity>)
 

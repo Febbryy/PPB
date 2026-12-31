@@ -67,6 +67,18 @@ data class TopProductItem(
     @ColumnInfo(name = "total_sales") val totalSales: Long
 )
 
+data class StockMovementHistoryItem(
+    @ColumnInfo(name = "movement_id") val movementId: Long,
+    @ColumnInfo(name = "batch_id") val batchId: Long,
+    @ColumnInfo(name = "product_id") val productId: Long,
+    @ColumnInfo(name = "product_name") val productName: String,
+    @ColumnInfo(name = "type") val type: String,
+    @ColumnInfo(name = "qty") val qty: Int,
+    @ColumnInfo(name = "note") val note: String?,
+    @ColumnInfo(name = "timestamp") val timestamp: Long,
+    @ColumnInfo(name = "expiry_date") val expiryDate: Long?
+)
+
 object StockStatusCalculator {
     private const val MILLIS_PER_DAY = 86_400_000L
 

@@ -56,10 +56,21 @@
                 android:textSize="14sp" />
 
             <Button
+                android:id="@+id/btnScanExistingExpiry"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:text="Scan EXP"
+                android:textAllCaps="false"
+                android:textSize="12sp" />
+
+            <Button
                 android:id="@+id/btnPickExistingExpiry"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Pilih Tanggal" />
+                android:text="Kalender"
+                android:textAllCaps="false"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <TextView

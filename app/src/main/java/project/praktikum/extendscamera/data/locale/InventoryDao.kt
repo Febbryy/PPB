@@ -70,6 +70,92 @@ abstract class InventoryDao {
     @Query(
         """
         SELECT
+            p.id, p.barcode, p.name, p.category, p.sell_price, p.buy_price,
+            p.min_stock, p.has_expiry,
+            COALESCE(SUM(CASE
+                WHEN b.qty_remaining > 0 AND (p.has_expiry = 0 OR b.expiry_date IS NULL OR b.expiry_date >= :startOfTodayMs)
+                THEN b.qty_remaining ELSE 0
+            END), 0) AS available_stock,
+            COALESCE(SUM(CASE
+                WHEN b.qty_remaining > 0 AND p.has_expiry = 1 AND b.expiry_date IS NOT NULL AND b.expiry_date < :startOfTodayMs
+                THEN b.qty_remaining ELSE 0
+            END), 0) AS expired_stock,
+            MIN(CASE
+                WHEN b.qty_remaining > 0 AND p.has_expiry = 1 AND b.expiry_date IS NOT NULL
+                THEN b.expiry_date
+            END) AS nearest_expiry
+        FROM products p
+        LEFT JOIN stock_batches b ON b.product_id = p.id
+        GROUP BY p.id
+        ORDER BY p.name ASC
+        """
+    )
+    abstract suspend fun getProductsWithStockOnce(startOfTodayMs: Long): List<ProductWithStock>
+
+    @Query(
+        """
+        SELECT * FROM stock_batches
+        WHERE product_id = :productId AND qty_remaining > 0
+        ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END ASC, expiry_date ASC, added_at ASC, id ASC
+        """
+    )
+    abstract suspend fun getActiveBatchesForProduct(productId: Long): List<StockBatchEntity>
+
+    @Transaction
+    open suspend fun adjustStockBatch(
+        batchId: Long,
+        newPhysicalQty: Int,
+        reason: String? = null
+    ): Int {
+        require(newPhysicalQty >= 0) { "Stok fisik tidak boleh negatif." }
+        val batch = getBatchById(batchId)
+            ?: throw IllegalArgumentException("Batch tidak ditemukan.")
+        val oldQty = batch.qtyRemaining
+        val delta = newPhysicalQty - oldQty
+        if (delta == 0) return 0
+
+        updateBatchQtyRemaining(batchId, newPhysicalQty)
+        val cleanReason = reason?.trim()?.ifBlank { null }
+        val autoNote = "Stok opname: $oldQty → $newPhysicalQty"
+        insertMovement(
+            StockMovementEntity(
+                batchId = batchId,
+                type = MovementType.ADJUSTMENT,
+                qty = delta,
+                note = if (cleanReason != null) "$autoNote ($cleanReason)" else autoNote
+            )
+        )
+        return delta
+    }
+
+    @Query(
+        """
+        SELECT
+            m.id AS movement_id,
+            m.batch_id AS batch_id,
+            b.product_id AS product_id,
+            p.name AS product_name,
+            m.type AS type,
+            m.qty AS qty,
+            m.note AS note,
+            m.timestamp AS timestamp,
+            b.expiry_date AS expiry_date
+        FROM stock_movements m
+        INNER JOIN stock_batches b ON b.id = m.batch_id
+        INNER JOIN products p ON p.id = b.product_id
+        WHERE (:productId IS NULL OR b.product_id = :productId)
+        ORDER BY m.timestamp DESC, m.id DESC
+        LIMIT :limit
+        """
+    )
+    abstract suspend fun getStockMovementHistory(
+        productId: Long? = null,
+        limit: Int = 150
+    ): List<StockMovementHistoryItem>
+
+    @Query(
+        """
+        SELECT
             b.id AS batch_id,
             p.id AS product_id,
             p.name AS product_name,
